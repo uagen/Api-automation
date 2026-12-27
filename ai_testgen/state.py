@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -62,16 +63,41 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def compute_generated_digest(generated_dir: Path) -> str:
+    """计算生成目录内所有 .py 文件的内容哈希，防止 validate 后被篡改。"""
+    hasher = hashlib.sha256()
+    if generated_dir.exists():
+        for path in sorted(generated_dir.glob("*.py")):
+            hasher.update(path.name.encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(path.read_bytes())
+            hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
 def validate_project(project: str) -> str:
-    name = str(project or "").strip()
+    raw = str(project or "")
+    name = raw.strip()
     if not name:
         raise TestgenError("project 不能为空，请使用 --project <项目名>")
+    if raw.endswith((".", " ")) or name.endswith((".", " ")):
+        raise TestgenError("project 不能以点或空格结尾")
     if name in {".", ".."} or name.startswith("."):
         raise TestgenError("project 不能以点开头，也不能是 . 或 ..")
     if len(name) > 80:
         raise TestgenError("project 名称过长（最多 80 个字符）")
     if any(ch in name for ch in '\\/:*?"<>|') or any(ord(ch) < 32 for ch in name):
         raise TestgenError('project 名称不能包含 \\ / : * ? " < > | 或控制字符')
+    stem = name.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        raise TestgenError(f"project 名称不能使用 Windows 保留名：{name}")
     return name
 
 
@@ -108,7 +134,9 @@ def _parse_latest() -> tuple[str, str] | None:
 
 def update_latest(project: str, run_id: str) -> None:
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
-    LATEST_FILE.write_text(f"{project}/{run_id}", encoding="utf-8")
+    tmp = LATEST_FILE.with_suffix(".txt.tmp")
+    tmp.write_text(f"{project}/{run_id}", encoding="utf-8")
+    tmp.replace(LATEST_FILE)
 
 
 def resolve_run(
@@ -147,9 +175,6 @@ def resolve_run(
 
     if run_id:
         rid = validate_run_id(run_id)
-        latest = _parse_latest()
-        if latest and latest[1] == rid:
-            return latest
         matches = [
             path.parent.parent.name
             for path in WORK_ROOT.glob(f"*/{rid}/state.json")
@@ -308,6 +333,7 @@ def reset_downstream(state: dict, stage: str) -> None:
     for downstream in STAGE_ORDER[STAGE_ORDER.index(stage):]:
         state.get("approved", {}).pop(downstream, None)
     state["validation_passed"] = False
+    state.pop("validation_digest", None)
 
 
 def _run_flags(state: dict) -> str:
@@ -336,10 +362,20 @@ def approve(
             f"阶段 {stage} 当前状态是 {state.get('status')}，不是 waiting_review；"
             "请先生成并校验该阶段产物"
         )
-    if stage == "cases" and not state.get("validation_passed"):
-        raise GateError(
-            f"cases 阶段尚未通过 validate，请先运行 python -m ai_testgen validate {flags}"
+    if stage == "cases":
+        if not state.get("validation_passed"):
+            raise GateError(
+                f"cases 阶段尚未通过 validate，请先运行 python -m ai_testgen validate {flags}"
+            )
+        expected_digest = state.get("validation_digest")
+        current_digest = compute_generated_digest(
+            run_dir(state["project"], state["run_id"]) / PATHS["generated_dir"]
         )
+        if not expected_digest or expected_digest != current_digest:
+            raise GateError(
+                "生成用例在 validate 后已发生变更，请重新运行 "
+                f"python -m ai_testgen validate {flags}"
+            )
 
     state.setdefault("approved", {})[stage] = {
         "at": now_iso(),
@@ -368,6 +404,7 @@ def reject(
     state["current_stage"] = stage
     state["status"] = "needs_changes"
     state["validation_passed"] = False
+    state.pop("validation_digest", None)
     append_history(state, "reject", f"stage={stage}; note={note}")
     save_state(state)
     return state

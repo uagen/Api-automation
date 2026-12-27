@@ -89,7 +89,10 @@ Api-automation-main/
 │   │   └── dev.yaml              # 环境配置
 │   └── openapi/                  # OpenAPI 文件目录
 ├── ai_testgen/                   # 跨 agent 测试生成 CLI（状态机 + 校验 + 渲染）
+│   ├── __init__.py
+│   ├── __main__.py
 │   ├── cli.py
+│   ├── prd_loader.py
 │   ├── state.py
 │   ├── spec_index.py
 │   ├── test_points.py
@@ -113,6 +116,8 @@ Api-automation-main/
 │       ├── test_stateful.py      # 状态流转（默认关闭）
 │       └── generated/
 │           └── <project>/        # 按项目保存审核通过的 AI 生成用例
+├── tests/
+│   └── unit/                     # 框架与 ai_testgen 自身单元测试
 ├── work/api-testgen/<project>/<run-id>/  # 过程产物（gitignore，含 state.json）
 ├── AGENTS.md                     # 跨 agent 统一入口与硬规则
 ├── CLAUDE.md                     # Claude Code 入口（指向 AGENTS.md）
@@ -311,10 +316,16 @@ pytest 标记：
 | `example` | 业务用例模板 |
 | `stateful` | 状态流转 |
 | `destructive` | 会修改数据的用例 |
+| `generated` | AI 生成的测试草稿（默认跳过，设置 `RUN_GENERATED_TESTS=true` 后运行） |
+| `needs_review` | 需要人工确认预期的生成用例 |
+| `requirement` | 关联需求编号（如 `@pytest.mark.requirement("PRD-001")`） |
 
 示例：
 
 ```powershell
+# 框架与 ai_testgen 单元测试
+.\.venv\Scripts\python.exe -m pytest tests\unit -v
+
 # 冒烟
 .\.venv\Scripts\python.exe -m pytest test_cases\api -m smoke -v
 
@@ -368,7 +379,8 @@ allure serve reports\allure_results
 | `api_settings` | session | 加载配置 |
 | `api_token` | session | 直接 token 或登录获取 |
 | `auth_headers` | session | 生成 `Authorization` 头 |
-| `api_client` | session | 复用 HTTP 连接 |
+| `api_client` | session | 复用 HTTP 连接（携带 token） |
+| `unauth_api_client` | session | 无鉴权客户端（不触发登录，用于健康检查与 401 用例） |
 
 ### 7.3 客户端
 
@@ -633,6 +645,9 @@ $env:PYTHONIOENCODING = "utf-8"
 .\.venv\Scripts\python.exe scripts\generate_models.py `
   config\openapi\api.yaml api\schemas\generated.py
 
+# 框架与 ai_testgen 单元测试
+.\.venv\Scripts\python.exe -m pytest tests\unit -v
+
 # 冒烟
 .\.venv\Scripts\python.exe -m pytest test_cases\api -m smoke -v
 
@@ -656,140 +671,21 @@ allure serve reports\allure_results
 
 ## 13. AI 辅助生成（跨 agent）
 
-本框架内置一条**与具体 agent 无关**的测试生成流水线，产物按项目隔离：
+本框架内置与具体 agent 无关的测试生成流水线，产物按项目隔离在 `work/api-testgen/<project>/<run-id>/`，审批门禁由 `python -m ai_testgen` 代码强制执行（未 `approve` 无法进入下一阶段；`validate` 后修改文件会失效需重跑校验）。
+
+流程概览：
 
 ```text
-Swagger/OpenAPI + PRD
-        │
-        ▼  python -m ai_testgen init --project <project> / spec
-  接口目录（spec/01-operations.json）
-        │  ← 人工 approve
-        ▼  agent 按 prompts/02-test-points.md 生成
-  测试点（points/02-test-points.yaml）
-        │  ← 人工 approve
-        ▼  python -m ai_testgen render
-  pytest 草稿（cases/03-generated/）
-        │  ← 人工/agent 评审补充断言 + validate + approve
-        ▼  python -m ai_testgen publish
-  test_cases/api/generated/<project>/
+init → spec → (人工 approve) → 测试点 YAML → points → (人工 approve)
+  → render → 评审补充断言 → validate → (人工 approve) → publish
+  → test_cases/api/generated/<project>/
 ```
 
-目录结构：
+完整规范、命令、阶段产物与 agent 入口见：
+- [`AGENTS.md`](AGENTS.md)（统一入口与硬规则；Claude Code 可经由 [`CLAUDE.md`](CLAUDE.md) 跳转）
+- [`docs/ai-testgen/WORKFLOW.md`](docs/ai-testgen/WORKFLOW.md)（完整操作手册）
 
-```text
-work/api-testgen/<project>/<run-id>/
-  inputs/00-prd.md
-  spec/01-operations.json
-  spec/01-operations-summary.md
-  points/02-test-points.yaml
-  points/02-test-points.validation.md
-  cases/03-generated/
-  validation/04-validation.md
-  state.json
-  manifest.md
-```
-
-### 13.1 跨 agent 入口
-
-| 工具 | 入口 |
-| --- | --- |
-| Claude Code | `CLAUDE.md` → `AGENTS.md` |
-| Codex | 根目录 `AGENTS.md` |
-| DeepSeek Harness | 根目录 `AGENTS.md`（确认其读取链） |
-| Antigravity 2.0 | 根目录 `AGENTS.md` |
-| 其他 | 显式要求读取 `AGENTS.md` 和 `docs/ai-testgen/WORKFLOW.md` |
-
-详细规范见 [`docs/ai-testgen/WORKFLOW.md`](docs/ai-testgen/WORKFLOW.md)。
-
-### 13.2 命令流程
-
-所有命令在项目根目录执行（`python` 指 `.venv` 中的 Python）：
-
-```powershell
-# 1. 初始化：导入 Swagger 和 PRD（按项目隔离产物）
-python -m ai_testgen init `
-  --project order-api `
-  --swagger https://api-dev.example.com/openapi.json `
-  --prd docs\PRD-订单.md `
-  --run-id order-20261214
-
-# 2. 解析 OpenAPI，产出接口目录
-python -m ai_testgen spec --project order-api --run-id order-20261214
-
-# 3. 人工审核 spec/01-operations-summary.md 后批准
-python -m ai_testgen approve --stage spec --project order-api --run-id order-20261214 --note "接口清单确认"
-
-# 4. 让 agent 阅读 prompts/02-test-points.md 生成 points/02-test-points.yaml，然后校验
-python -m ai_testgen points --project order-api --run-id order-20261214
-
-# 5. 人工审核 points/02-test-points.yaml 后批准
-python -m ai_testgen approve --stage points --project order-api --run-id order-20261214 --note "测试点确认"
-
-# 6. 渲染 pytest 草稿
-python -m ai_testgen render --project order-api --run-id order-20261214
-
-# 7. 评审/补充断言后校验
-python -m ai_testgen validate --project order-api --run-id order-20261214
-
-# 8. 人工批准并发布到 test_cases/api/generated/order-api/
-python -m ai_testgen approve --stage cases --project order-api --run-id order-20261214 --note "用例确认"
-python -m ai_testgen publish --project order-api --run-id order-20261214
-```
-
-查看状态：
-
-```powershell
-python -m ai_testgen status --project order-api --run-id order-20261214
-python -m ai_testgen status --project order-api --run-id order-20261214 --json
-```
-
-退回修改：
-
-```powershell
-python -m ai_testgen reject --stage points --project order-api --run-id order-20261214 --note "映射错误"
-```
-
-### 13.3 审批门禁
-
-审批状态保存在 `work/api-testgen/<project>/<run-id>/state.json`，只能通过 CLI 修改：
-
-- 未 `approve spec` → `points` 直接报错；
-- 未 `approve points` → `render` 直接报错；
-- 未 `validate` 通过 → `approve --stage cases` 直接报错；
-- 三个审批未齐全或校验失败 → `publish` 直接报错。
-
-即使 agent 想一次性跑完，也会被代码门禁拦住。
-
-### 13.4 阶段产物
-
-| 阶段 | 产物 | 相对位置（`work/api-testgen/<project>/<run-id>/`） |
-| --- | --- | --- |
-| `init` | `state.json`、`00-prd.md` | `inputs/00-prd.md`、`state.json`、`manifest.md` |
-| `spec` | `01-operations.json`、`01-operations-summary.md` | `spec/` |
-| `points` | `02-test-points.yaml`、`02-test-points.validation.md` | `points/` |
-| `cases` | `03-generated/*.py`、`traceability.md`、`04-validation.md` | `cases/03-generated/`、`validation/` |
-| `publish` | 生成用例与追溯矩阵 | `test_cases/api/generated/<project>/` |
-
-### 13.5 生成用例的执行开关
-
-生成的用例带 `@pytest.mark.generated`，默认跳过。评审通过后：
-
-```powershell
-$env:RUN_GENERATED_TESTS = "true"
-.\.venv\Scripts\python.exe -m pytest test_cases\api\generated\order-api -v
-```
-
-### 13.6 给 agent 的通用提示
-
-```text
-请先阅读项目根目录的 AGENTS.md 和 docs/ai-testgen/WORKFLOW.md。
-执行 python -m ai_testgen status --json 查看当前项目与阶段。
-只执行当前允许的阶段；完成后停止并报告：
-1. 修改/新增了哪些文件；
-2. 校验命令和结果；
-3. 需要我重点审核的 3-5 个点。
-不要执行 approve，不要跳到下一阶段。
-```
+生成用例默认带 `@pytest.mark.generated` 跳过，评审发布后通过 `$env:RUN_GENERATED_TESTS = "true"` 显式运行。
 
 ---
 

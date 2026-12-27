@@ -19,7 +19,7 @@ class ApiClient:
             raise ValueError("API_BASE_URL 未配置")
 
         self.settings = settings
-        self.token = token or settings.token or None
+        self.token = settings.token if token is None else (token or None)
 
         headers = {
             "Accept": "application/json",

@@ -19,6 +19,7 @@ from ai_testgen.state import (
     TestgenError,
     approve,
     append_history,
+    compute_generated_digest,
     create_run,
     load_state,
     next_action,
@@ -182,10 +183,11 @@ def cmd_points(args: argparse.Namespace) -> int:
     directory = run_dir(state["project"], state["run_id"])
     flags = _run_flags(state)
 
+    canonical_points_path = directory / PATHS["points"]
     if args.file:
         points_path = resolve_input_path(args.file)
     else:
-        points_path = directory / PATHS["points"]
+        points_path = canonical_points_path
 
     if not points_path.exists():
         print(
@@ -219,6 +221,11 @@ def cmd_points(args: argparse.Namespace) -> int:
         save_state(state)
         _print_next(state)
         return 1
+
+    if points_path.resolve() != canonical_points_path.resolve():
+        canonical_points_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(points_path, canonical_points_path)
+        print(f"[OK] 已同步校验通过的测试点到: {canonical_points_path}")
 
     for item in warnings:
         print(f"[WARN] {item}")
@@ -266,11 +273,15 @@ def cmd_validate(args: argparse.Namespace) -> int:
     result = validate_generated(directory, points_doc, catalog)
     state["validation_passed"] = result["passed"]
     if not result["passed"]:
+        state.pop("validation_digest", None)
         state.get("approved", {}).pop("cases", None)
         if state.get("current_stage") == "publish":
             state["current_stage"] = "cases"
         state["status"] = "needs_changes"
     else:
+        state["validation_digest"] = compute_generated_digest(
+            directory / PATHS["generated_dir"]
+        )
         if state.get("current_stage") != "publish":
             set_waiting_review(state, "cases")
     append_history(
@@ -303,6 +314,12 @@ def cmd_publish(args: argparse.Namespace) -> int:
         raise TestgenError(
             f"{PATHS['generated_dir'].as_posix()} 不存在，请先运行 render"
         )
+    expected_digest = state.get("validation_digest")
+    if not expected_digest or expected_digest != compute_generated_digest(source_dir):
+        raise TestgenError(
+            "生成用例在 validate 后已发生变更，请重新运行 "
+            f"python -m ai_testgen validate {_run_flags(state)}"
+        )
     files = sorted(source_dir.glob("*.py")) + [
         path for path in [source_dir / "traceability.md"] if path.exists()
     ]
@@ -311,9 +328,31 @@ def cmd_publish(args: argparse.Namespace) -> int:
 
     target_dir = PUBLISHED_ROOT / state["project"]
     target_dir.mkdir(parents=True, exist_ok=True)
-    for old in list(target_dir.glob("test_*.py")) + [target_dir / "traceability.md"]:
-        if old.exists():
-            old.unlink()
+    manifest_path = target_dir / ".publish-manifest.json"
+    manifest_files: dict[str, str] = {}
+    if manifest_path.exists():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("files"), dict):
+                manifest_files = {str(k): str(v) for k, v in loaded["files"].items()}
+        except json.JSONDecodeError:
+            manifest_files = {}
+
+    new_names = {path.name for path in files}
+    if getattr(args, "clean", False):
+        for old in list(target_dir.glob("test_*.py")) + [target_dir / "traceability.md"]:
+            if old.exists():
+                old.unlink()
+        manifest_files = {}
+    else:
+        # 仅清理当前 run 自己之前发布但本次已移除的文件，不误删同项目其他 run 的用例
+        for name, owner in list(manifest_files.items()):
+            if owner == state["run_id"] and name not in new_names:
+                old_file = target_dir / name
+                if old_file.exists():
+                    old_file.unlink()
+                manifest_files.pop(name, None)
+
     init_file = target_dir / "__init__.py"
     if not init_file.exists():
         init_file.write_text("", encoding="utf-8")
@@ -321,8 +360,19 @@ def cmd_publish(args: argparse.Namespace) -> int:
     published: list[str] = []
     for path in files:
         target = target_dir / path.name
+        prev_owner = manifest_files.get(path.name)
+        if prev_owner and prev_owner != state["run_id"] and target.exists():
+            print(f"[WARN] 覆盖其他 run ({prev_owner}) 发布的文件: {path.name}")
         shutil.copy2(path, target)
+        manifest_files[path.name] = state["run_id"]
         published.append(str(target))
+
+    manifest_tmp = manifest_path.with_suffix(".json.tmp")
+    manifest_tmp.write_text(
+        json.dumps({"files": manifest_files}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    manifest_tmp.replace(manifest_path)
 
     state["current_stage"] = "published"
     state["status"] = "published"
@@ -392,6 +442,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     publish_parser = sub.add_parser(
         "publish", help="把审核通过的用例发布到 test_cases/api/generated/<project>"
+    )
+    publish_parser.add_argument(
+        "--clean",
+        action="store_true",
+        help="发布前清空目标项目中所有旧的生成用例",
     )
     _add_run_args(publish_parser)
     publish_parser.set_defaults(func=cmd_publish)

@@ -15,22 +15,22 @@ from api.settings import get_settings
 pytestmark = [pytest.mark.api, pytest.mark.stateful, pytest.mark.destructive]
 
 settings = get_settings()
-schema, load_error = load_schema(settings)
-
 
 if not settings.enable_stateful:
     @pytest.mark.skip(reason="状态流转默认关闭；设置 API_ENABLE_STATEFUL=true 后启用")
     def test_stateful_disabled():
         pass
-elif schema is None:
-    @pytest.mark.skip(reason=f"状态流转未启用：{load_error}")
-    def test_stateful_not_configured():
-        pass
 else:
-    if settings.token:
-        schema.config.update(headers={"Authorization": f"Bearer {settings.token}"})
+    schema, load_error = load_schema(settings)
+    if schema is None:
+        @pytest.mark.skip(reason=f"状态流转未启用：{load_error}")
+        def test_stateful_not_configured():
+            pass
+    else:
+        if settings.token:
+            schema.config.update(headers={"Authorization": f"Bearer {settings.token}"})
 
-    APIWorkflow = schema.as_state_machine()
+        APIWorkflow = schema.as_state_machine()
 
-    class TestApiWorkflow(APIWorkflow.TestCase):
-        """由 OpenAPI 推断的状态流转测试。"""
+        class TestApiWorkflow(APIWorkflow.TestCase):
+            """由 OpenAPI 推断的状态流转测试。"""

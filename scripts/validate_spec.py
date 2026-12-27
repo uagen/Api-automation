@@ -60,7 +60,7 @@ def main() -> int:
         1
         for item in paths.values()
         for method in item
-        if method.lower() in {"get", "post", "put", "patch", "delete", "head", "options"}
+        if method.lower() in {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
     )
     print(f"[PASS] 合法 OpenAPI 文档：{args.source}")
     print(f"       title={spec.get('info', {}).get('title')!r}")

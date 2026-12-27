@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -17,27 +18,49 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
 
+_ENV_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PROD_ENV_NAMES = frozenset({"prod", "production"})
 
-def _as_bool(value, default: bool = False) -> bool:
+
+def _as_bool(value, default: bool = False, *, name: str = "") -> bool:
     if value is None or value == "":
         return default
     if isinstance(value, bool):
         return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    label = f" {name}" if name else ""
+    raise ValueError(f"无效的布尔配置{label}: {value!r}")
 
 
-def _as_int(value, default: int) -> int:
+def _as_int(value, default: int, *, name: str = "") -> int:
+    if value is None or str(value).strip() == "":
+        return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        label = f" {name}" if name else ""
+        raise ValueError(f"无效的整数配置{label}: {value!r}") from exc
+
+
+def _as_float(value, default: float, *, name: str = "") -> float:
+    if value is None or str(value).strip() == "":
         return default
-
-
-def _as_float(value, default: float) -> float:
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        label = f" {name}" if name else ""
+        raise ValueError(f"无效的浮点配置{label}: {value!r}") from exc
+
+
+def _cfg_str(api_cfg: dict, key: str, default: str = "") -> str:
+    value = api_cfg.get(key)
+    if value is None:
         return default
+    return str(value)
 
 
 def _env(*names: str, default: str = "") -> str:
@@ -107,22 +130,47 @@ class ApiSettings:
 @lru_cache(maxsize=1)
 def get_settings() -> ApiSettings:
     env = _env("API_ENV", "TEST_ENV", default="dev")
+    if not _ENV_NAME_RE.fullmatch(env):
+        raise ValueError(f"无效的环境名：{env!r}")
+
     config_path = ROOT / "config" / "environments" / f"{env}.yaml"
     if not config_path.exists():
-        config_path = ROOT / "config" / "environments" / "dev.yaml"
+        raise FileNotFoundError(
+            f"未找到环境配置文件：{config_path}（env={env!r}）；请检查 API_ENV/TEST_ENV"
+        )
 
-    raw = {}
-    if config_path.exists():
-        with config_path.open("r", encoding="utf-8") as fh:
-            raw = yaml.safe_load(fh) or {}
+    with config_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
     api_cfg = raw.get("api", {}) if isinstance(raw, dict) else {}
 
-    base_url = _env("API_BASE_URL", default=str(api_cfg.get("base_url", "")))
-    openapi_url = _env("API_OPENAPI_URL", default=str(api_cfg.get("openapi_url", "")))
+    base_url = _env("API_BASE_URL", default=_cfg_str(api_cfg, "base_url"))
+    openapi_url = _env("API_OPENAPI_URL", default=_cfg_str(api_cfg, "openapi_url"))
     openapi_path_value = _env(
-        "API_OPENAPI_PATH", default=str(api_cfg.get("openapi_path", ""))
+        "API_OPENAPI_PATH", default=_cfg_str(api_cfg, "openapi_path")
     )
     openapi_path = _resolve_path(openapi_path_value)
+
+    allow_write_operations = _as_bool(
+        _env(
+            "API_ALLOW_WRITE_OPERATIONS",
+            default=_cfg_str(api_cfg, "allow_write_operations", "false"),
+        ),
+        False,
+        name="API_ALLOW_WRITE_OPERATIONS",
+    )
+    enable_stateful = _as_bool(
+        _env(
+            "API_ENABLE_STATEFUL",
+            default=_cfg_str(api_cfg, "enable_stateful", "false"),
+        ),
+        False,
+        name="API_ENABLE_STATEFUL",
+    )
+
+    if env.lower() in _PROD_ENV_NAMES and (allow_write_operations or enable_stateful):
+        raise ValueError(
+            f"禁止在生产环境 ({env!r}) 开启写操作契约测试或 stateful 状态流转测试"
+        )
 
     return ApiSettings(
         env=env,
@@ -130,57 +178,50 @@ def get_settings() -> ApiSettings:
         openapi_url=openapi_url,
         openapi_path=openapi_path,
         timeout=_as_float(
-            _env("API_TIMEOUT", default=str(api_cfg.get("timeout", 10))), 10.0
+            _env("API_TIMEOUT", default=_cfg_str(api_cfg, "timeout", "10")),
+            10.0,
+            name="API_TIMEOUT",
         ),
         verify_tls=_as_bool(
-            _env("API_VERIFY_TLS", default=str(api_cfg.get("verify_tls", True))), True
+            _env("API_VERIFY_TLS", default=_cfg_str(api_cfg, "verify_tls", "true")),
+            True,
+            name="API_VERIFY_TLS",
         ),
         health_path=_env(
-            "API_HEALTH_PATH", default=str(api_cfg.get("health_path", "health"))
+            "API_HEALTH_PATH", default=_cfg_str(api_cfg, "health_path", "health")
         ).lstrip("/"),
         example_path=_env(
-            "API_EXAMPLE_PATH", default=str(api_cfg.get("example_path", ""))
+            "API_EXAMPLE_PATH", default=_cfg_str(api_cfg, "example_path")
         ).lstrip("/"),
         login_path=_env(
-            "API_LOGIN_PATH", default=str(api_cfg.get("login_path", "auth/login"))
+            "API_LOGIN_PATH", default=_cfg_str(api_cfg, "login_path", "auth/login")
         ).lstrip("/"),
         login_method=_env(
-            "API_LOGIN_METHOD", default=str(api_cfg.get("login_method", "POST"))
+            "API_LOGIN_METHOD", default=_cfg_str(api_cfg, "login_method", "POST")
         ).upper(),
         login_username=_env("API_USERNAME", default=""),
         login_password=_env("API_PASSWORD", default=""),
         login_username_field=_env(
             "API_LOGIN_USERNAME_FIELD",
-            default=str(api_cfg.get("login_username_field", "username")),
+            default=_cfg_str(api_cfg, "login_username_field", "username"),
         ),
         login_password_field=_env(
             "API_LOGIN_PASSWORD_FIELD",
-            default=str(api_cfg.get("login_password_field", "password")),
+            default=_cfg_str(api_cfg, "login_password_field", "password"),
         ),
         token=_env("API_TOKEN", default=""),
         token_json_path=_env(
             "API_TOKEN_JSON_PATH",
-            default=str(api_cfg.get("token_json_path", "access_token")),
+            default=_cfg_str(api_cfg, "token_json_path", "access_token"),
         ),
         contract_max_examples=_as_int(
             _env(
                 "API_CONTRACT_MAX_EXAMPLES",
-                default=str(api_cfg.get("contract_max_examples", 50)),
+                default=_cfg_str(api_cfg, "contract_max_examples", "50"),
             ),
             50,
+            name="API_CONTRACT_MAX_EXAMPLES",
         ),
-        allow_write_operations=_as_bool(
-            _env(
-                "API_ALLOW_WRITE_OPERATIONS",
-                default=str(api_cfg.get("allow_write_operations", False)),
-            ),
-            False,
-        ),
-        enable_stateful=_as_bool(
-            _env(
-                "API_ENABLE_STATEFUL",
-                default=str(api_cfg.get("enable_stateful", False)),
-            ),
-            False,
-        ),
+        allow_write_operations=allow_write_operations,
+        enable_stateful=enable_stateful,
     )

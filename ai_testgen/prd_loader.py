@@ -27,25 +27,68 @@ def _read_text(path: Path) -> str:
     raise TestgenError(f"无法解码文件（尝试过 UTF-8/GB18030）：{path}")
 
 
+def _iter_docx_blocks(document):
+    """按文档原始顺序遍历段落与表格。"""
+    from docx.oxml.table import CT_Tbl
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    for child in document.element.body.iterchildren():
+        if isinstance(child, CT_P):
+            yield Paragraph(child, document)
+        elif isinstance(child, CT_Tbl):
+            yield Table(child, document)
+
+
+def _format_docx_paragraph(paragraph) -> str:
+    text = paragraph.text.strip()
+    if not text:
+        return ""
+    style_name = (paragraph.style.name if paragraph.style else "") or ""
+    if style_name.startswith("Heading "):
+        suffix = style_name.split(" ", 1)[1].strip()
+        if suffix.isdigit():
+            level = max(1, min(6, int(suffix)))
+            return f"{'#' * level} {text}"
+    if style_name == "Title":
+        return f"# {text}"
+    return text
+
+
+def _format_docx_table(table) -> str:
+    rows: list[str] = []
+    for row in table.rows:
+        cells = [
+            cell.text.strip().replace("\n", " ").replace("|", "\\|")
+            for cell in row.cells
+        ]
+        rows.append("| " + " | ".join(cells) + " |")
+    if not rows:
+        return ""
+    if len(rows) >= 2:
+        col_count = len(table.rows[0].cells)
+        separator = "| " + " | ".join(["---"] * col_count) + " |"
+        return "\n".join([rows[0], separator, *rows[1:]])
+    return "\n".join(rows)
+
+
 def _read_docx(path: Path) -> str:
     try:
         import docx
+        from docx.table import Table
     except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确提示
         raise TestgenError("读取 .docx 需要安装 python-docx：pip install python-docx") from exc
 
     document = docx.Document(str(path))
     parts: list[str] = []
-    for paragraph in document.paragraphs:
-        text = paragraph.text.strip()
-        if text:
-            parts.append(text)
-    for table_index, table in enumerate(document.tables, start=1):
-        rows: list[str] = []
-        for row in table.rows:
-            cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
-            rows.append("| " + " | ".join(cells) + " |")
-        if rows:
-            parts.append(f"\n表格 {table_index}：\n\n" + "\n".join(rows))
+    for block in _iter_docx_blocks(document):
+        if isinstance(block, Table):
+            rendered = _format_docx_table(block)
+        else:
+            rendered = _format_docx_paragraph(block)
+        if rendered:
+            parts.append(rendered)
     return "\n\n".join(parts).strip()
 
 

@@ -13,18 +13,6 @@ pytest_plugins = [
 ]
 
 
-def pytest_configure(config):
-    config.addinivalue_line("markers", "api: API 测试")
-    config.addinivalue_line("markers", "contract: OpenAPI 契约测试")
-    config.addinivalue_line("markers", "smoke: 冒烟测试")
-    config.addinivalue_line("markers", "example: 业务用例模板")
-    config.addinivalue_line("markers", "stateful: 状态流转测试")
-    config.addinivalue_line("markers", "destructive: 会修改测试环境数据的用例")
-    config.addinivalue_line("markers", "generated: AI 生成的测试草稿")
-    config.addinivalue_line("markers", "needs_review: 需要人工确认预期的生成用例")
-    config.addinivalue_line("markers", "requirement(id): 关联需求编号")
-
-
 def pytest_collection_modifyitems(config, items):
     """AI 生成的草稿默认跳过，评审后通过 RUN_GENERATED_TESTS=true 显式运行。"""
     if os.getenv("RUN_GENERATED_TESTS", "").strip().lower() in {"1", "true", "yes", "on"}:

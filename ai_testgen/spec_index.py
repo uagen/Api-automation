@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from ai_testgen.state import PATHS, TestgenError
 
 HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace"]
 SAFE_METHODS = {"get", "head", "options"}
+MAX_REF_DEPTH = 32
 
 
 def parse_spec_text(text: str, suffix: str = "") -> dict:
@@ -32,11 +34,21 @@ def parse_spec_text(text: str, suffix: str = "") -> dict:
     return spec
 
 
-def load_spec(source: str) -> tuple[dict, str]:
+def load_spec(
+    source: str,
+    *,
+    timeout: float = 30.0,
+    verify_tls: bool = True,
+) -> tuple[dict, str]:
     """加载并校验 OpenAPI，返回 (spec, canonical_source)。"""
     if source.startswith(("http://", "https://")):
         try:
-            response = httpx.get(source, timeout=30, follow_redirects=True)
+            response = httpx.get(
+                source,
+                timeout=timeout,
+                verify=verify_tls,
+                follow_redirects=True,
+            )
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise TestgenError(f"下载 OpenAPI 失败：{type(exc).__name__}: {exc}") from exc
@@ -64,17 +76,27 @@ def _resolve_pointer(root, ref: str):
     node = root
     for raw_part in ref[2:].split("/"):
         part = raw_part.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, list):
-            node = node[int(part)]
-        elif isinstance(node, dict):
-            node = node[part]
-        else:
+        try:
+            if isinstance(node, list):
+                node = node[int(part)]
+            elif isinstance(node, dict):
+                node = node[part]
+            else:
+                return None
+        except (ValueError, IndexError, KeyError):
             return None
     return node
 
 
-def resolve_refs(node, root, seen: frozenset[str] = frozenset()):
+def resolve_refs(
+    node,
+    root,
+    seen: frozenset[str] = frozenset(),
+    _depth: int = 0,
+):
     """解析文档内 $ref（#/...），外部引用保持原样并标记。"""
+    if _depth > MAX_REF_DEPTH:
+        return {"_unresolved": "max ref depth exceeded"}
     if isinstance(node, dict):
         ref = node.get("$ref")
         if isinstance(ref, str):
@@ -85,16 +107,19 @@ def resolve_refs(node, root, seen: frozenset[str] = frozenset()):
             target = _resolve_pointer(root, ref)
             if target is None:
                 return {"$ref": ref, "_unresolved": "invalid ref"}
-            resolved = resolve_refs(target, root, seen | {ref})
+            resolved = resolve_refs(target, root, seen | {ref}, _depth + 1)
             extra = {k: v for k, v in node.items() if k != "$ref"}
             if extra and isinstance(resolved, dict):
                 merged = dict(resolved)
-                merged.update(resolve_refs(extra, root, seen))
+                merged.update(resolve_refs(extra, root, seen, _depth + 1))
                 return merged
             return resolved
-        return {key: resolve_refs(value, root, seen) for key, value in node.items()}
+        return {
+            key: resolve_refs(value, root, seen, _depth + 1)
+            for key, value in node.items()
+        }
     if isinstance(node, list):
-        return [resolve_refs(item, root, seen) for item in node]
+        return [resolve_refs(item, root, seen, _depth + 1) for item in node]
     return node
 
 
@@ -140,18 +165,15 @@ def _extract_request_body(op: dict, parameters: list[dict], spec: dict):
             "content": content,
         }
 
-    # Swagger 2.0: body 参数
+    # Swagger 2.0: body 参数（复用已合并并解析 $ref 的 parameters）
     body_params = [p for p in parameters if p.get("in") == "body"]
     if body_params:
-        body_param = next(
-            (p for p in (op.get("parameters") or []) if isinstance(p, dict) and p.get("in") == "body"),
-            None,
-        )
-        schema = resolve_refs(body_param.get("schema", {}), spec) if body_param else {}
+        body_param = body_params[0]
+        schema = body_param.get("schema") if isinstance(body_param.get("schema"), dict) else {}
         consumes = op.get("consumes") or spec.get("consumes") or ["application/json"]
         content = {str(media): {"schema": schema} for media in consumes}
         return {
-            "required": bool(body_param.get("required", False)) if body_param else False,
+            "required": bool(body_param.get("required", False)),
             "content": content,
         }
     return None
@@ -221,14 +243,18 @@ def extract_operations(spec: dict) -> list[dict]:
             if not isinstance(raw_op, dict):
                 continue
             op = resolve_refs(raw_op, spec)
+            has_explicit_id = bool(op.get("operationId"))
             operation_id = str(
                 op.get("operationId") or _fallback_operation_id(method, path)
             )
             if operation_id in seen_ids:
-                raise TestgenError(
-                    f"operationId 重复：{operation_id} "
-                    f"({method.upper()} {path} 与 {seen_ids[operation_id]})"
-                )
+                if has_explicit_id:
+                    raise TestgenError(
+                        f"operationId 重复：{operation_id} "
+                        f"({method.upper()} {path} 与 {seen_ids[operation_id]})"
+                    )
+                digest = hashlib.md5(f"{method}:{path}".encode("utf-8")).hexdigest()[:8]
+                operation_id = f"{operation_id}_{digest}"
             seen_ids[operation_id] = f"{method.upper()} {path}"
 
             parameters = _merge_parameters(path_level_params, op.get("parameters"), spec)
@@ -240,7 +266,7 @@ def extract_operations(spec: dict) -> list[dict]:
             operations.append(
                 {
                     "operation_id": operation_id,
-                    "has_operation_id": bool(op.get("operationId")),
+                    "has_operation_id": has_explicit_id,
                     "method": method.upper(),
                     "path": str(path),
                     "summary": op.get("summary", ""),

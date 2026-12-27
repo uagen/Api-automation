@@ -93,6 +93,7 @@ python -m ai_testgen reject --stage <spec|points|cases> --project order-api --ru
 
 ## 对应 Prompt
 
+- 接口目录只读审核：`prompts/01-spec-review.md`
 - 测试点生成：`prompts/02-test-points.md`
 - 生成代码评审与断言补充：`prompts/03-case-review.md`
 

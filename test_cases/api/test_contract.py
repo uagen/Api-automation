@@ -14,7 +14,16 @@ from api.settings import get_settings
 pytestmark = [pytest.mark.api, pytest.mark.contract]
 
 settings = get_settings()
-schema, load_error = load_schema(settings)
+if not settings.base_url:
+    schema, load_error = None, "未配置 API_BASE_URL"
+elif (
+    not settings.openapi_url
+    and settings.openapi_path is not None
+    and not settings.openapi_path.exists()
+):
+    schema, load_error = None, f"OpenAPI 文件不存在：{settings.openapi_path}"
+else:
+    schema, load_error = load_schema(settings)
 
 
 if schema is not None:

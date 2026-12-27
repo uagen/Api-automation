@@ -102,7 +102,7 @@ def validate_points(
         expected = point.get("expected") if isinstance(point.get("expected"), dict) else {}
         expected_statuses = _normalize_statuses(expected.get("status"))
         is_negative = (
-            point.get("type") in {"negative", "boundary"}
+            point.get("type") in {"negative", "boundary", "auth", "permission", "state"}
             and bool(expected_statuses)
             and all(
                 isinstance(status, int) and 400 <= status < 500
@@ -144,7 +144,7 @@ def validate_points(
                 warnings.append(f"{label}: query 参数 {name} 未在 spec 中声明")
 
         request_body = operation.get("request_body")
-        if body not in (None, {}, []):
+        if body is not None and (body not in ({}, []) or (request_body and isinstance(body, dict))):
             if not request_body:
                 errors.append(f"{label}: spec 未定义 requestBody，但提供了 request.body")
             else:
