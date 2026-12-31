@@ -1,0 +1,118 @@
+# Schemathesis 公开靶场 (https://example.schemathesis.io) YAML 数据驱动示例
+# 全部为只读 GET 请求；已知靶场埋点缺陷通过 xfail 显式标记，便于区分“回归通过”与“已知缺陷”。
+
+cases:
+  - id: inefficient_algorithm_small_n
+    description: 小规模 n=10 查找斐波那契项
+    method: GET
+    path: /performance/inefficient-algorithm
+    params:
+      n: 10
+      searchTerm: 5
+    unauth: false
+    expected:
+      status: 200
+      content_type_contains: application/json
+      required_keys:
+        - foundAt
+      json_types:
+        foundAt: list
+
+  - id: unbounded_result_set_limit_5
+    description: 传入合法 limit=5 获取结果集
+    method: GET
+    path: /performance/unbounded-result-set
+    params:
+      limit: 5
+    unauth: false
+    expected:
+      status: 200
+      content_type_contains: application/json
+      is_dict: true
+
+  - id: unbounded_result_set_limit_0_boundary
+    description: 边界值 limit=0 应返回 400 且带 error 描述
+    method: GET
+    path: /performance/unbounded-result-set
+    params:
+      limit: 0
+    unauth: false
+    expected:
+      status: 400
+      content_type_contains: application/json
+      required_keys:
+        - error
+      json_types:
+        error: str
+
+  - id: undocumented_status_missing_id
+    description: 缺少必填 query 参数 id 时应返回 400，不应返回未声明 404
+    method: GET
+    path: /response-conformance/undocumented-status-code
+    params: {}
+    unauth: false
+    expected:
+      status: 400
+      forbidden_status:
+        - 404
+
+  - id: malformed_json_known_defect
+    description: 响应应为合法 JSON 且包含布尔字段 success
+    method: GET
+    path: /response-conformance/malformed-json
+    params: {}
+    unauth: false
+    xfail: "靶场已知缺陷：返回非法 JSON {success: true}"
+    expected:
+      status: 200
+      content_type_contains: application/json
+      required_keys:
+        - success
+      json_types:
+        success: bool
+
+  - id: missing_field_known_defect
+    description: 响应应包含 id、name、age 三个必填字段
+    method: GET
+    path: /response-conformance/missing-field
+    params: {}
+    unauth: false
+    xfail: "靶场已知缺陷：响应缺少必填字段 age"
+    expected:
+      status: 200
+      content_type_contains: application/json
+      required_keys:
+        - id
+        - name
+        - age
+      json_types:
+        id: str
+        name: str
+        age: int
+
+  - id: incorrect_content_type_known_defect
+    description: 响应 Content-Type 应为 application/json 并包含 name
+    method: GET
+    path: /response-conformance/incorrect-content-type
+    params: {}
+    unauth: false
+    xfail: "靶场已知缺陷：实际返回 Content-Type 为 text/plain"
+    expected:
+      status: 200
+      content_type_contains: application/json
+      required_keys:
+        - name
+      json_types:
+        name: str
+
+  - id: unauthenticated_access_known_defect
+    description: 未携带鉴权头访问受保护接口应返回 401 且不泄漏 data
+    method: GET
+    path: /security/unauthenticated-access
+    params: {}
+    unauth: true
+    xfail: "靶场已知缺陷：未鉴权请求仍返回 200 和敏感 data"
+    expected:
+      status: 401
+      forbidden_keys:
+        - data
