@@ -1,6 +1,6 @@
 # API Automation Framework
 
-[![CI](https://github.com/uagen/Api-automation-main/actions/workflows/ci.yml/badge.svg)](https://github.com/uagen/Api-automation-main/actions/workflows/ci.yml)
+[![CI](https://github.com/uagen/Api-automation/actions/workflows/ci.yml/badge.svg)](https://github.com/uagen/Api-automation/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.13-blue)
 ![pytest](https://img.shields.io/badge/pytest-9.x-0A9EDC)
 ![Schemathesis](https://img.shields.io/badge/schemathesis-4.x-4B32C3)
@@ -75,7 +75,7 @@
 ## 3. 目录结构
 
 ```text
-Api-automation-main/
+Api-automation/
 ├── api/
 │   ├── client.py                 # httpx 客户端封装
 │   ├── settings.py               # 配置加载（环境变量 > YAML > 默认值）
@@ -142,7 +142,7 @@ Api-automation-main/
 Windows PowerShell：
 
 ```powershell
-cd F:\TinyTrader\Api-automation-main
+cd F:\TinyTrader\Api-automation
 
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
