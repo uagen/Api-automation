@@ -5,9 +5,18 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  unit-tests:
+  static-checks:
+    name: Static & Collection Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -19,11 +28,84 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
-      - name: Syntax check
+      - name: Compile check
         run: python -m compileall -q api ai_testgen scripts test_cases tests
 
-      - name: Run unit tests
-        run: python -m pytest tests/unit -v
+      - name: Verify ai_testgen CLI entrypoint
+        run: python -m ai_testgen --help
 
       - name: Verify API test collection
         run: python -m pytest test_cases/api --collect-only -q
+
+  unit-tests:
+    name: Unit Tests (Python ${{ matrix.python-version }})
+    needs: static-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run unit tests with reports
+        run: |
+          mkdir -p reports
+          python -m pytest tests/unit -v \
+            --junitxml=reports/unit-junit-py${{ matrix.python-version }}.xml \
+            --html=reports/unit-report-py${{ matrix.python-version }}.html \
+            --self-contained-html
+
+      - name: Write test summary
+        if: always()
+        env:
+          PY_VERSION: ${{ matrix.python-version }}
+          JUNIT_PATH: reports/unit-junit-py${{ matrix.python-version }}.xml
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          junit = Path(os.environ["JUNIT_PATH"])
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          if not junit.exists():
+              raise SystemExit(0)
+
+          root = ET.parse(junit).getroot()
+          suite = root.find("testsuite") if root.tag == "testsuites" else root
+          tests = int(suite.attrib.get("tests", 0))
+          failures = int(suite.attrib.get("failures", 0))
+          errors = int(suite.attrib.get("errors", 0))
+          skipped = int(suite.attrib.get("skipped", 0))
+          passed = tests - failures - errors - skipped
+          duration = float(suite.attrib.get("time", 0.0))
+
+          md = (
+              f"### Unit Tests (Python {os.environ['PY_VERSION']})\n\n"
+              "| Total | Passed | Failed | Errors | Skipped | Duration |\n"
+              "| ---: | ---: | ---: | ---: | ---: | ---: |\n"
+              f"| {tests} | {passed} | {failures} | {errors} | {skipped} | {duration:.2f}s |\n\n"
+          )
+          with summary_path.open("a", encoding="utf-8") as fh:
+              fh.write(md)
+          PY
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-py${{ matrix.python-version }}
+          path: |
+            reports/unit-junit-py${{ matrix.python-version }}.xml
+            reports/unit-report-py${{ matrix.python-version }}.html
+          retention-days: 14

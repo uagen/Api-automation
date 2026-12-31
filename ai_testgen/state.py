@@ -50,6 +50,42 @@ ARTIFACT_LABELS = [
     ("生成校验报告", PATHS["validation"]),
 ]
 
+STAGE_REVIEW_FILES: dict[str, list[Path]] = {
+    "spec": [PATHS["catalog"], PATHS["summary"]],
+    "points": [PATHS["points"], PATHS["points_report"]],
+    "cases": [PATHS["generated_dir"], PATHS["validation"]],
+}
+
+
+def review_files_for_stage(directory: Path, stage: str) -> list[Path]:
+    """返回指定阶段需要人工确认的实际文件列表。
+
+    对于 cases 阶段，会展开 cases/03-generated/ 下的 *.py 与 traceability.md。
+    """
+    entries = STAGE_REVIEW_FILES.get(stage, [])
+    files: list[Path] = []
+    for rel in entries:
+        target = directory / rel
+        if rel == PATHS["generated_dir"]:
+            if target.exists() and target.is_dir():
+                expanded = sorted(target.glob("*.py"))
+                trace = target / "traceability.md"
+                if trace.exists():
+                    expanded.append(trace)
+                files.extend(expanded or [target])
+            else:
+                files.append(target)
+        else:
+            files.append(target)
+    return files
+
+
+def format_review_files(directory: Path, stage: str, *, indent: str = "  ") -> str:
+    files = review_files_for_stage(directory, stage)
+    if not files:
+        return f"{indent}- （无）"
+    return "\n".join(f"{indent}- {path}" for path in files)
+
 
 class TestgenError(Exception):
     """流水线通用错误。"""
@@ -248,6 +284,18 @@ def write_manifest(state: dict) -> None:
             "## 下一步",
             "",
             f"- {next_action(state)}",
+        ]
+    )
+    if state.get("status") == "waiting_review" and state.get("current_stage") in STAGE_REVIEW_FILES:
+        lines.extend(["", "## 待人工确认文件", ""])
+        for path in review_files_for_stage(directory, state["current_stage"]):
+            try:
+                display = path.relative_to(directory).as_posix()
+            except ValueError:
+                display = str(path)
+            lines.append(f"- `{display}`")
+    lines.extend(
+        [
             "",
             "## 审批记录",
             "",
@@ -319,8 +367,12 @@ def append_history(state: dict, event: str, detail: str = "") -> None:
 
 def require_approved(state: dict, stage: str) -> None:
     if stage not in state.get("approved", {}):
+        directory = run_dir(state["project"], state["run_id"])
+        file_list = format_review_files(directory, stage)
         raise GateError(
-            f"阶段 {stage} 尚未审核通过；请先执行：\n"
+            f"阶段 {stage} 尚未审核通过。请先人工确认以下文件：\n"
+            f"{file_list}\n"
+            f"确认无误后执行：\n"
             f"  python -m ai_testgen approve --stage {stage} "
             f"--project {state['project']} --run-id {state['run_id']} --note \"审核通过\""
         )
@@ -377,9 +429,18 @@ def approve(
                 f"python -m ai_testgen validate {flags}"
             )
 
+    directory = run_dir(state["project"], state["run_id"])
+    reviewed_files: list[str] = []
+    for path in review_files_for_stage(directory, stage):
+        try:
+            reviewed_files.append(path.relative_to(directory).as_posix())
+        except ValueError:
+            reviewed_files.append(str(path))
+
     state.setdefault("approved", {})[stage] = {
         "at": now_iso(),
         "note": note or "",
+        "files": reviewed_files,
     }
     next_stage = NEXT_STAGE[stage]
     state["current_stage"] = next_stage
@@ -428,18 +489,22 @@ def next_action(state: dict) -> str:
     if status == "in_progress" and stage == "spec":
         return f"{prefix} spec {flags}"
     if status == "waiting_review":
+        directory = run_dir(state["project"], state["run_id"])
+        rel_files = []
+        for path in review_files_for_stage(directory, stage):
+            try:
+                rel_files.append(path.relative_to(directory).as_posix())
+            except ValueError:
+                rel_files.append(str(path))
+        review = ", ".join(rel_files) if rel_files else ""
         if stage == "cases":
             return (
-                f"人工审核 {PATHS['generated_dir'].as_posix()}/ 并补充断言，然后执行："
-                f"{prefix} validate {flags}；"
-                f"通过后再执行：{prefix} approve --stage cases {flags}"
+                f"人工审核并确认 {review} 后执行："
+                f"{prefix} approve --stage cases {flags} --note \"审核通过\""
+                f"（若修改了用例，请先重新执行 {prefix} validate {flags}）"
             )
-        review = {
-            "spec": f"{PATHS['catalog'].as_posix()} / {PATHS['summary'].as_posix()}",
-            "points": f"{PATHS['points'].as_posix()} / {PATHS['points_report'].as_posix()}",
-        }.get(stage, "")
         return (
-            f"人工审核 {review} 后执行："
+            f"人工审核并确认 {review} 后执行："
             f"{prefix} approve --stage {stage} {flags} --note \"审核通过\""
         )
     if status == "needs_changes":

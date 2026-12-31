@@ -188,6 +188,60 @@ def test_approve_and_publish_reject_tampered_generated_files(monkeypatch, tmp_pa
         cli.cmd_publish(Namespace(project="demo", run_id="run-tamper", clean=False))
 
 
+def test_approve_gate_lists_explicit_review_files(monkeypatch, tmp_path: Path, capsys):
+    import pytest
+
+    _setup_workspace(monkeypatch, tmp_path)
+    st = state_mod.create_run("demo", "run-files", "demo", "openapi.yaml", "prd.md")
+    directory = state_mod.run_dir("demo", "run-files")
+    catalog = directory / state_mod.PATHS["catalog"]
+    summary = directory / state_mod.PATHS["summary"]
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    catalog.write_text('{"operations": []}', encoding="utf-8")
+    summary.write_text("# summary\n", encoding="utf-8")
+    state_mod.set_waiting_review(st, "spec")
+    state_mod.save_state(st)
+
+    manifest = (directory / "manifest.md").read_text(encoding="utf-8")
+    assert "## 待人工确认文件" in manifest
+    assert "spec/01-operations.json" in manifest
+    assert "spec/01-operations-summary.md" in manifest
+
+    with pytest.raises(state_mod.GateError) as exc_info:
+        state_mod.require_approved(st, "spec")
+    assert "01-operations.json" in str(exc_info.value)
+    assert "01-operations-summary.md" in str(exc_info.value)
+
+    capsys.readouterr()
+    assert cli.cmd_status(Namespace(project="demo", run_id="run-files", json=True)) == 0
+    status_payload = json.loads(capsys.readouterr().out)
+    assert any("01-operations.json" in p for p in status_payload["review_files"])
+    assert any("01-operations-summary.md" in p for p in status_payload["review_files"])
+
+    assert cli.cmd_approve(Namespace(project="demo", run_id="run-files", stage="spec", note="ok")) == 0
+    approve_out = capsys.readouterr().out
+    assert "已确认文件:" in approve_out
+    assert "01-operations.json" in approve_out
+    assert "01-operations-summary.md" in approve_out
+    approved_state = state_mod.load_state("demo", "run-files")
+    assert approved_state["approved"]["spec"]["files"] == [
+        "spec/01-operations.json",
+        "spec/01-operations-summary.md",
+    ]
+
+    # cases 阶段应展开生成目录下的 *.py 与 traceability.md，加上 04-validation.md
+    gen_dir = directory / state_mod.PATHS["generated_dir"]
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    (gen_dir / "test_alpha.py").write_text("# alpha\n", encoding="utf-8")
+    (gen_dir / "traceability.md").write_text("# trace\n", encoding="utf-8")
+    val_report = directory / state_mod.PATHS["validation"]
+    val_report.parent.mkdir(parents=True, exist_ok=True)
+    val_report.write_text("# val\n", encoding="utf-8")
+
+    case_files = [p.name for p in state_mod.review_files_for_stage(directory, "cases")]
+    assert case_files == ["test_alpha.py", "traceability.md", "04-validation.md"]
+
+
 def test_stateful_module_skips_schema_load_when_disabled(monkeypatch):
     calls = []
 

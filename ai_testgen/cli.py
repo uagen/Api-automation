@@ -16,16 +16,19 @@ from ai_testgen.state import (
     PATHS,
     PUBLISHED_ROOT,
     ROOT,
+    STAGE_REVIEW_FILES,
     TestgenError,
     approve,
     append_history,
     compute_generated_digest,
     create_run,
+    format_review_files,
     load_state,
     next_action,
     reject,
     require_approved,
     reset_downstream,
+    review_files_for_stage,
     run_dir,
     save_state,
     set_waiting_review,
@@ -63,6 +66,11 @@ def _print_next(state: dict) -> None:
         f"项目: {state['project']} / run: {state['run_id']} / "
         f"阶段: {state.get('current_stage')} / 状态: {state.get('status')}"
     )
+    stage = state.get("current_stage")
+    if state.get("status") == "waiting_review" and stage in STAGE_REVIEW_FILES:
+        directory = run_dir(state["project"], state["run_id"])
+        print("待人工确认文件:")
+        print(format_review_files(directory, stage))
     print(f"下一步: {next_action(state)}")
 
 
@@ -132,8 +140,16 @@ def cmd_spec(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = load_state(args.project, args.run_id)
+    directory = run_dir(state["project"], state["run_id"])
+    stage = state.get("current_stage")
+    review_files = (
+        [str(path) for path in review_files_for_stage(directory, stage)]
+        if state.get("status") == "waiting_review" and stage in STAGE_REVIEW_FILES
+        else []
+    )
     if args.json:
         payload = dict(state)
+        payload["review_files"] = review_files
         payload["next_action"] = next_action(state)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
@@ -147,25 +163,34 @@ def cmd_status(args: argparse.Namespace) -> int:
     approved = state.get("approved", {})
     if approved:
         print("approved:")
-        for stage, info in approved.items():
+        for approved_stage, info in approved.items():
             note = info.get("note", "")
-            print(f"  - {stage}: {info.get('at')} {note}".rstrip())
+            print(f"  - {approved_stage}: {info.get('at')} {note}".rstrip())
     else:
         print("approved: 无")
-    directory = run_dir(state["project"], state["run_id"])
     print(f"artifact_dir: {directory}")
     print("artifacts:")
     for relative in [*PATHS.values(), Path("state.json"), Path("manifest.md")]:
         path = directory / relative
         if path.exists():
             print(f"  - {path}")
+    if review_files:
+        print("review_files:")
+        for item in review_files:
+            print(f"  - {item}")
     print(f"next: {next_action(state)}")
     return 0
 
 
 def cmd_approve(args: argparse.Namespace) -> int:
     state = approve(args.project, args.run_id, args.stage, args.note)
+    directory = run_dir(state["project"], state["run_id"])
     print(f"[OK] 已批准阶段: {args.stage}")
+    approved_files = state.get("approved", {}).get(args.stage, {}).get("files", [])
+    if approved_files:
+        print("已确认文件:")
+        for rel in approved_files:
+            print(f"  - {directory / rel}")
     _print_next(state)
     return 0
 

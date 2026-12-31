@@ -1,0 +1,144 @@
+name: API Contract Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "被测 API Base URL（禁止指向生产）"
+        required: true
+        default: "https://example.schemathesis.io"
+        type: string
+      openapi_url:
+        description: "OpenAPI JSON/YAML URL"
+        required: true
+        default: "https://example.schemathesis.io/openapi.json"
+        type: string
+      max_examples:
+        description: "每个 GET 接口生成的契约用例数"
+        required: true
+        default: "5"
+        type: string
+      mode:
+        description: "运行模式（demo 对故意埋点缺陷的靶场允许用例失败并产报告）"
+        required: true
+        default: "demo"
+        type: choice
+        options:
+          - demo
+          - contract
+          - smoke-and-contract
+  schedule:
+    # 每天 UTC 01:00（北京时间 09:00）巡检；仅在配置了仓库变量 API_BASE_URL 时执行
+    - cron: "0 1 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-contract-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  api-contract:
+    name: Contract & Smoke (Read-Only)
+    if: github.event_name == 'workflow_dispatch' || vars.API_BASE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      API_ENV: dev
+      API_BASE_URL: ${{ inputs.base_url || vars.API_BASE_URL }}
+      API_OPENAPI_URL: ${{ inputs.openapi_url || vars.API_OPENAPI_URL }}
+      API_TOKEN: ${{ secrets.API_TOKEN }}
+      API_TIMEOUT: "15"
+      API_CONTRACT_MAX_EXAMPLES: ${{ inputs.max_examples || '10' }}
+      # CI 默认强制只读，禁止开启写操作与 stateful
+      API_ALLOW_WRITE_OPERATIONS: "false"
+      API_ENABLE_STATEFUL: "false"
+      RUN_MODE: ${{ inputs.mode || 'smoke-and-contract' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Validate OpenAPI specification
+        run: python scripts/validate_spec.py "${API_OPENAPI_URL}"
+
+      - name: Run read-only API tests
+        id: run_tests
+        continue-on-error: ${{ env.RUN_MODE == 'demo' }}
+        run: |
+          mkdir -p reports/allure-results
+          if [ "${RUN_MODE}" = "smoke-and-contract" ]; then
+            MARKER="contract or smoke"
+          else
+            MARKER="contract"
+          fi
+          python -m pytest test_cases/api \
+            -m "${MARKER}" \
+            --timeout=30 \
+            -v --tb=short \
+            --junitxml=reports/api-junit.xml \
+            --html=reports/api-report.html \
+            --self-contained-html \
+            --alluredir=reports/allure-results
+
+      - name: Write API test summary
+        if: always()
+        env:
+          JUNIT_PATH: reports/api-junit.xml
+          STEP_OUTCOME: ${{ steps.run_tests.outcome }}
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          junit = Path(os.environ["JUNIT_PATH"])
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          if not junit.exists():
+              raise SystemExit(0)
+
+          root = ET.parse(junit).getroot()
+          suite = root.find("testsuite") if root.tag == "testsuites" else root
+          tests = int(suite.attrib.get("tests", 0))
+          failures = int(suite.attrib.get("failures", 0))
+          errors = int(suite.attrib.get("errors", 0))
+          skipped = int(suite.attrib.get("skipped", 0))
+          passed = tests - failures - errors - skipped
+          duration = float(suite.attrib.get("time", 0.0))
+
+          note = ""
+          if os.environ["RUN_MODE"] == "demo":
+              note = "\n> ℹ️ `demo` 模式下使用故意埋点缺陷的公开靶场，契约失败代表已成功检出接口缺陷。\n"
+
+          md = (
+              "### API Contract & Smoke Summary\n\n"
+              f"- Target: `{os.environ['API_BASE_URL']}`\n"
+              f"- OpenAPI: `{os.environ['API_OPENAPI_URL']}`\n"
+              f"- Mode: `{os.environ['RUN_MODE']}` (write/stateful locked to `false`)\n"
+              f"- Outcome: `{os.environ['STEP_OUTCOME']}`\n\n"
+              "| Total | Passed | Failed | Errors | Skipped | Duration |\n"
+              "| ---: | ---: | ---: | ---: | ---: | ---: |\n"
+              f"| {tests} | {passed} | {failures} | {errors} | {skipped} | {duration:.2f}s |\n"
+              f"{note}\n"
+          )
+          with summary_path.open("a", encoding="utf-8") as fh:
+              fh.write(md)
+          PY
+
+      - name: Upload API reports & Allure results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-contract-reports
+          path: |
+            reports/api-junit.xml
+            reports/api-report.html
+            reports/allure-results
+          retention-days: 14

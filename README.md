@@ -1,5 +1,10 @@
 # API Automation Framework
 
+[![CI](https://github.com/uagen/Api-automation-main/actions/workflows/ci.yml/badge.svg)](https://github.com/uagen/Api-automation-main/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.13-blue)
+![pytest](https://img.shields.io/badge/pytest-9.x-0A9EDC)
+![Schemathesis](https://img.shields.io/badge/schemathesis-4.x-4B32C3)
+
 > 基于 **pytest + httpx + Pydantic v2 + Schemathesis 4** 的接口自动化测试框架。
 
 用 OpenAPI/Swagger 自动生成契约测试，用 pytest 手写业务场景，用 Pydantic 校验响应模型，用 Allure 输出报告。
@@ -518,38 +523,33 @@ class Order(BaseModel):
 
 ---
 
-## 9. CI 集成
+## 9. CI 集成（GitHub Actions）
 
-| 触发 | 内容 |
-| --- | --- |
-| PR | 契约（GET）+ 冒烟 |
-| 每日 | 全部业务 + stateful |
-| 每周 | 提高 `API_CONTRACT_MAX_EXAMPLES` 做 fuzz |
-| OpenAPI 变更 | 用 `oasdiff` 或人工评审检测破坏性变更 |
+仓库内置两条 GitHub Actions 工作流（均配置最小权限 `permissions: contents: read`、`concurrency` 防重复执行及报告 artifact 留存 14 天）：
 
-示例：
+| 工作流 | 文件 | 触发方式 | 职责 |
+| --- | --- | --- | --- |
+| **CI** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | PR / push 到 `main` | 语法检查 + CLI 冒烟 + API 用例收集 + Python `3.11 / 3.13` 矩阵运行 `tests/unit/`，输出 Step Summary 并归档 HTML/JUnit 报告 |
+| **API Contract Tests** | [`.github/workflows/api-contract.yml`](.github/workflows/api-contract.yml) | 手动 `workflow_dispatch` / 每日定时（仅在配置 `vars.API_BASE_URL` 时触发） | 强制只读（锁定写操作与 stateful 为 `false`），校验 OpenAPI 并执行契约/冒烟测试，归档 HTML / JUnit / Allure 原始结果 |
+
+### 手动演示契约测试
+
+1. 打开仓库 **Actions → API Contract Tests → Run workflow**。
+2. 默认 `mode=demo` 会指向公开缺陷靶场 `https://example.schemathesis.io`（`max_examples=5`），完成后可在 **Summary** 查看统计表并在 **Artifacts** 下载 `api-report.html` 与 `allure-results`。
+
+### 接入私有测试环境
+
+在仓库 **Settings → Secrets and variables → Actions** 中配置：
+- **Variables**：`API_BASE_URL`、`API_OPENAPI_URL`
+- **Secrets**：`API_TOKEN`（如需鉴权）
+
+本地复现 CI 报告命令：
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest test_cases\api -m "contract or smoke" `
-  --junitxml=reports\junit.xml
+.\.venv\Scripts\python.exe -m pytest tests\unit -v `
+  --junitxml=reports\unit-junit.xml `
+  --html=reports\unit-report.html --self-contained-html
 ```
-
-GitHub Actions 片段：
-
-```yaml
-- name: API tests
-  working-directory: Api-automation-main
-  env:
-    API_BASE_URL: ${{ secrets.API_BASE_URL }}
-    API_OPENAPI_URL: ${{ secrets.API_OPENAPI_URL }}
-    API_TOKEN: ${{ secrets.API_TOKEN }}
-  run: |
-    python -m venv .venv
-    .venv/Scripts/python.exe -m pip install -r requirements.txt
-    .venv/Scripts/python.exe -m pytest test_cases/api -m "contract or smoke" --junitxml=reports/junit.xml
-```
-
-> Linux/macOS runner 请改用 `.venv/bin/python`。
 
 ---
 
