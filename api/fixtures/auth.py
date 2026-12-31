@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 
 from api.settings import ApiSettings
+
+logger = logging.getLogger("api.auth")
 
 
 def _extract_json_path(data, path: str):
@@ -30,15 +34,18 @@ def _extract_json_path(data, path: str):
 def api_token(api_settings: ApiSettings) -> str | None:
     """获取 token：优先 API_TOKEN，其次登录接口；都未配置时返回 None。"""
     if api_settings.token:
+        logger.info("auth: 使用 API_TOKEN 直接鉴权")
         return api_settings.token
 
     if not api_settings.base_url or not api_settings.login_configured:
+        logger.info("auth: 未配置鉴权凭证，按匿名模式运行")
         return None
 
     payload = {
         api_settings.login_username_field: api_settings.login_username,
         api_settings.login_password_field: api_settings.login_password,
     }
+    logger.info("auth: 请求登录接口 %s %s", api_settings.login_method, api_settings.login_path)
     with httpx.Client(
         base_url=api_settings.base_url.rstrip("/") + "/",
         timeout=api_settings.timeout,
@@ -50,15 +57,18 @@ def api_token(api_settings: ApiSettings) -> str | None:
             api_settings.login_path,
             json=payload,
         )
+        logger.info("auth: 登录响应状态码 -> %s", response.status_code)
         response.raise_for_status()
         payload_json = response.json()
 
     token = _extract_json_path(payload_json, api_settings.token_json_path)
     if not token:
+        logger.error("auth: 登录成功但未取到 token，path=%s", api_settings.token_json_path)
         raise RuntimeError(
             "登录成功但未取到 token，请检查 API_TOKEN_JSON_PATH="
             f"{api_settings.token_json_path}"
         )
+    logger.info("auth: 成功提取 token（长度=%d）", len(str(token)))
     return str(token)
 
 

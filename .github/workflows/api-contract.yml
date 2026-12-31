@@ -141,4 +141,5 @@ jobs:
             reports/api-junit.xml
             reports/api-report.html
             reports/allure-results
+            reports/logs
           retention-days: 14

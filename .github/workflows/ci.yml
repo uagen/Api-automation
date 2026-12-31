@@ -108,4 +108,5 @@ jobs:
           path: |
             reports/unit-junit-py${{ matrix.python-version }}.xml
             reports/unit-report-py${{ matrix.python-version }}.html
+            reports/logs
           retention-days: 14

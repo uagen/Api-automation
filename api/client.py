@@ -7,6 +7,7 @@ import logging
 import httpx
 
 from api.settings import ApiSettings
+from api.utils.reporting import redact_headers
 
 logger = logging.getLogger("api.client")
 
@@ -45,15 +46,27 @@ class ApiClient:
 
     @staticmethod
     def _log_request(request: httpx.Request) -> None:
-        logger.debug("%s %s", request.method, request.url)
+        logger.debug(
+            "REQ %s %s headers=%s",
+            request.method,
+            request.url,
+            redact_headers(request.headers),
+        )
 
     @staticmethod
     def _log_response(response: httpx.Response) -> None:
+        elapsed_ms = None
+        try:
+            elapsed_ms = response.elapsed.total_seconds() * 1000
+        except RuntimeError:
+            elapsed_ms = None
+        duration = f"{elapsed_ms:.1f}ms" if elapsed_ms is not None else "n/a"
         logger.info(
-            "%s %s -> %s",
+            "RES %s %s -> %s (%s)",
             response.request.method,
             response.request.url,
             response.status_code,
+            duration,
         )
 
     def request(
