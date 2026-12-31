@@ -4,6 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.13-blue)
 ![pytest](https://img.shields.io/badge/pytest-9.x-0A9EDC)
 ![Schemathesis](https://img.shields.io/badge/schemathesis-4.x-4B32C3)
+[![License](https://img.shields.io/badge/license-MITNC--1.1-orange)](LICENSE)
 
 > 基于 **pytest + httpx + Pydantic v2 + Schemathesis 4** 的接口自动化测试框架。
 
@@ -699,3 +700,13 @@ init → spec → (人工 approve) → 测试点 YAML → points → (人工 app
 - Pydantic 模型生成脚本：通过。
 - 写操作契约与 stateful：已验证可启用、可收集，默认关闭。
 - 跨 agent AI 流水线自检：`init → spec → approve → points → approve → render → validate → approve → publish` 全流程通过；门禁拦截（未审批执行下游命令、未知 operationId、写操作未标 destructive、未 validate 先 approve）均按预期失败；发布后的生成用例在 mock 服务上 `2 passed, 1 skipped`（skip 为 `needs_human_review` 用例）。
+
+---
+
+## 许可证
+
+本项目采用 **MIT + No Capture License (MITNC-1.1)**（`LicenseRef-MITNC-1.1`，源码可用许可），详见 [`LICENSE`](LICENSE)。
+
+- 普通个人与商业用户可按 MIT 风格自由使用、修改与分发；
+- 限制满足 Section 2(a) 不对称限制或 VIP 门控条件的 AI 实验室/排除方进行抓取、训练等使用；
+- 依据 Section 2(d)，独立非排除方用户仍可将代码用于自己的本地/第三方 AI 编程工具会话推理（仅限临时推理，不授予训练/留存权利）。
